@@ -43,8 +43,9 @@ BOOST_CLASS_EXPORT(model::BufferLevel)
 #include "util/numeric.hpp"
 
 // #define DEBUG
-// #define PRINT_ACCESS_SEQUENCE_INF
-#define PRINT_ACCESS_SEQUENCE_ZERO
+//#define PRINT_ACCESS_SEQUENCE_INF
+//#define PRINT_ACCESS_SEQUENCE_ZERO
+#define PRINT_ACCESS_SEQUENCE
 
 namespace model
 {
@@ -1294,6 +1295,7 @@ namespace model
                                                        std::unordered_map<problem::Shape::FlattenedDimensionID, std::uint64_t> dim_id_to_outer_size,
                                                        std::unordered_map<unsigned, SlowdownIntermediateData> per_dataspace_base)
   {
+    (void)current_level_loopnest;
     // ****************************************************************
     // Step 0: Find All Ranks With Imperfect Factorization
     // ****************************************************************
@@ -1431,10 +1433,6 @@ namespace model
       // Per dataspace arrays for current imperfect factorization bitmask
       std::unordered_map<unsigned, SlowdownIntermediateData> per_dataspace = per_dataspace_base;
 
-#if defined(PRINT_ACCESS_SEQUENCE_INF) || defined(PRINT_ACCESS_SEQUENCE_ZERO)
-      if (specs_.technology.Get() == Technology::DRAM)
-        std::cout << "BEGIN_ACCESS_SEQUENCE" << std::endl;
-#endif
 
       for (auto &[data_space_id, ds] : per_dataspace)
       {
@@ -1527,41 +1525,95 @@ namespace model
             rank_list.push_back(r);
           }
         }
-
-#ifdef PRINT_ACCESS_SEQUENCE_INF
-        if (specs_.technology.Get() == Technology::DRAM)
-        {
-          PrintTileAccessSequence(
-            data_space_id,
-            layout,
-            rank_id_to_mapping_parallelism,
-            rank_id_to_binding_parallelism,
-            layout.interline[data_space_id]);
-          // Here im in a loop per imperfect type, per_dataspace
-          // should call the recursive iterator function here that goes over interline nest
-          // shape of authblock available in rank_id_to_binding_parallelism
-          // shape of tile available in rank_id_to_mapping_parallelism
-        }
-#endif
         if (mask[data_space_id])
         {
           total_data_requested += (double)data_requested_ds / ds.access_frequency;
         }
       }
 
+#if defined(PRINT_ACCESS_SEQUENCE_INF) || defined(PRINT_ACCESS_SEQUENCE_ZERO) || defined(PRINT_ACCESS_SEQUENCE)
+      std::unordered_map<unsigned, unsigned> ds_layout_offset;
+      unsigned layout_offset_sum = 0;
+      auto layout_divided_interline = layout;
+      if (specs_.technology.Get() == Technology::DRAM)
+      {
+        std::cout << "BEGIN_ACCESS_SEQUENCE" << std::endl;
+        for (auto &[data_space_id, ds] : per_dataspace)
+        {
+          ds_layout_offset[data_space_id] = layout_offset_sum;
+          unsigned total_interline = 1;
+          auto& interline_nest = layout_divided_interline.interline[data_space_id];
+          auto& authblock_nest = layout_divided_interline.authblock_lines[data_space_id];
+          for (const auto &r : interline_nest.ranks)
+          {
+            unsigned inter = (interline_nest.factors.count(r) ? interline_nest.factors.at(r) : 1);
+            unsigned auth = (authblock_nest.factors.count(r) ? authblock_nest.factors.at(r) : 1);
+            inter = (inter + auth - 1) / auth;
+            total_interline *= inter;
+            interline_nest.factors[r] = inter;
+          }
+          layout_offset_sum += total_interline;
+        }
+      }
+#endif
+#ifdef PRINT_ACCESS_SEQUENCE_INF
+      // Here im in a loop per imperfect type
+      // should call the recursive iterator function here per_dataspace that goes over interline nest
+      // shape of authblock available in rank_id_to_binding_parallelism
+      // shape of tile available in rank_id_to_mapping_parallelism
+      if (specs_.technology.Get() == Technology::DRAM)
+      {
+        for (auto &[data_space_id, ds] : per_dataspace)
+        {
+          // Assume Outputs have data_space_id=2
+          if (data_space_id != 2)
+          {
+            PrintTileAccessSequence(
+              data_space_id,
+              ds_layout_offset[data_space_id],
+              layout_divided_interline,
+              rank_id_to_mapping_parallelism,
+              rank_id_to_binding_parallelism,
+              layout_divided_interline.interline[data_space_id]);
+          }
+        }
+        PrintTileAccessSequence(
+          2,
+          ds_layout_offset[2],
+          layout_divided_interline,
+          rank_id_to_mapping_parallelism,
+          rank_id_to_binding_parallelism,
+          layout_divided_interline.interline[2]);
+      }
+#endif
 #ifdef PRINT_ACCESS_SEQUENCE_ZERO
       if (specs_.technology.Get() == Technology::DRAM)
       {
         PrintElementAccessSequence(
           current_level_loopnest,
           per_dataspace,
-          layout,
+          ds_layout_offset,
+          layout_divided_interline,
           rank_id_to_binding_parallelism,
           rank_id_to_dim_jumps,
           dim_id_to_number_of_tiles);
       }
 #endif
-#if defined(PRINT_ACCESS_SEQUENCE_INF) || defined(PRINT_ACCESS_SEQUENCE_ZERO)
+#ifdef PRINT_ACCESS_SEQUENCE
+      if (specs_.technology.Get() == Technology::DRAM)
+      {
+        PrintAccessSequenceTiles(
+          current_level_loopnest,
+          per_dataspace,
+          ds_layout_offset,
+          layout_divided_interline,
+          rank_id_to_mapping_parallelism,
+          rank_id_to_binding_parallelism,
+          rank_id_to_dim_jumps,
+          dim_id_to_number_of_tiles);
+      }
+#endif
+#if defined(PRINT_ACCESS_SEQUENCE_INF) || defined(PRINT_ACCESS_SEQUENCE_ZERO) || defined(PRINT_ACCESS_SEQUENCE)
       if (specs_.technology.Get() == Technology::DRAM)
         std::cout << "END_ACCESS_SEQUENCE" << std::endl;
 #endif
@@ -1769,9 +1821,251 @@ namespace model
                                    num_lines_correction_ratio};
   }
 
+
+
+
+
+
+
+
+
+
+  void BufferLevel::PrintAccessSequenceTiles(
+    std::vector<loop::Descriptor> current_level_loopnest,
+    std::unordered_map<unsigned, SlowdownIntermediateData>& per_dataspace,
+    std::unordered_map<unsigned, unsigned>& ds_layout_offset,
+    const layout::Layout& layout,
+    std::unordered_map<std::string, int>& rank_id_to_mapping_parallelism,
+    std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
+    std::unordered_map<std::string, std::vector<int>>& rank_id_to_dim_jumps,
+    std::unordered_map<problem::Shape::FlattenedDimensionID, int>& dim_id_to_number_of_tiles)
+  {
+    // Original current_level_loopnest is inner-outer, we need outer-inner
+    std::reverse(current_level_loopnest.begin(), current_level_loopnest.end());
+    //std::cout << "PRINT_LOOPNEST" << std::endl;
+    //for (auto i : current_level_loopnest)
+    //  std::cout << i.dimension << std::endl;
+    //std::cout << "PRINT_LOOPNEST_END" << std::endl;
+
+    std::vector<unsigned> dims_it(current_level_loopnest.size(), 0);
+    std::unordered_map<problem::Shape::FlattenedDimensionID, unsigned> dim_it_idx;
+    for (unsigned i = 0; i < current_level_loopnest.size(); i++)
+    {
+      dim_it_idx[current_level_loopnest[i].dimension] = i;
+    }
+    std::unordered_map<unsigned, bool> dataspace_done;
+    for (auto &[data_space_id, ds] : per_dataspace)
+    {
+      dataspace_done[data_space_id] = false;
+    }
+    PrintAccessSequenceTilesRecursive(current_level_loopnest,
+                                        per_dataspace,
+                                        ds_layout_offset,
+                                        layout,
+                                        rank_id_to_mapping_parallelism,
+                                        rank_id_to_binding_parallelism,
+                                        rank_id_to_dim_jumps,
+                                        dim_id_to_number_of_tiles,
+                                        dim_it_idx,
+                                        dims_it,
+                                        0,
+                                        dataspace_done);
+  }
+
+  void BufferLevel::PrintAccessSequenceTilesRecursive(
+    std::vector<loop::Descriptor> &current_level_loopnest,
+    std::unordered_map<unsigned, SlowdownIntermediateData>& per_dataspace,
+    std::unordered_map<unsigned, unsigned>& ds_layout_offset,
+    const layout::Layout& layout,
+    std::unordered_map<std::string, int>& rank_id_to_mapping_parallelism,
+    std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
+    std::unordered_map<std::string, std::vector<int>>& rank_id_to_dim_jumps,
+    std::unordered_map<problem::Shape::FlattenedDimensionID, int>& dim_id_to_number_of_tiles,
+    std::unordered_map<problem::Shape::FlattenedDimensionID, unsigned>& dim_it_idx,
+    std::vector<unsigned>& dims_it,
+    unsigned dim_idx,
+    std::unordered_map<unsigned, bool> dataspace_done)
+  {
+    //std::cout<< "REC " << (dim_idx < dims_it.size() ? (int)current_level_loopnest[dim_idx].dimension : -1) << std::endl;
+    // Assume output has dataspace_id=2
+    bool output_done = dataspace_done[2];
+    for (auto &[data_space_id, ds] : per_dataspace)
+    {
+      // Check if the current level of the loop is terminal for the given dimension 
+      // ineffective dimensions for a dataspace are a contiguous range of innermost loops
+      if (!dataspace_done[data_space_id] &&
+          (dim_idx >= current_level_loopnest.size() || ds.ineffective_dims.count(current_level_loopnest[dim_idx].dimension)))
+      {
+        if (data_space_id != 2)
+        {
+          PrintAccessSequenceBlocks(//current_level_loopnest,
+                                    data_space_id,
+                                    ds_layout_offset[data_space_id],
+                                    layout,
+                                    rank_id_to_mapping_parallelism,
+                                    rank_id_to_binding_parallelism,
+                                    rank_id_to_dim_jumps,
+                                    dim_id_to_number_of_tiles,
+                                    dim_it_idx,
+                                    dims_it);
+        }
+        dataspace_done[data_space_id] = true;
+      }
+    }
+    if (dim_idx < dims_it.size())
+    {
+      for (dims_it[dim_idx] = 0; dims_it[dim_idx] < (unsigned)std::max(dim_id_to_number_of_tiles[current_level_loopnest[dim_idx].dimension], 1); dims_it[dim_idx]++)
+      {
+        PrintAccessSequenceTilesRecursive(current_level_loopnest,
+                                            per_dataspace,
+                                            ds_layout_offset,
+                                            layout,
+                                            rank_id_to_mapping_parallelism,
+                                            rank_id_to_binding_parallelism,
+                                            rank_id_to_dim_jumps,
+                                            dim_id_to_number_of_tiles,
+                                            dim_it_idx,
+                                            dims_it,
+                                            dim_idx+1,
+                                            dataspace_done);
+      }
+    }
+    if (!output_done &&
+        (dim_idx >= current_level_loopnest.size() || per_dataspace[2].ineffective_dims.count(current_level_loopnest[dim_idx].dimension)))
+    {
+      PrintAccessSequenceBlocks(//current_level_loopnest,
+                                2,
+                                ds_layout_offset[2],
+                                layout,
+                                rank_id_to_mapping_parallelism,
+                                rank_id_to_binding_parallelism,
+                                rank_id_to_dim_jumps,
+                                dim_id_to_number_of_tiles,
+                                dim_it_idx,
+                                dims_it);
+    }
+    //std::cout<< "REC_OUT " << (dim_idx < dims_it.size() ? (int)current_level_loopnest[dim_idx].dimension : -1) << std::endl;
+  }
+
+  void BufferLevel::PrintAccessSequenceBlocks(
+    //std::vector<loop::Descriptor>& current_level_loopnest,
+    const unsigned dataspace_id,
+    const unsigned dataspace_layout_offset,
+    const layout::Layout& layout,
+    std::unordered_map<std::string, int>& rank_id_to_mapping_parallelism,
+    std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
+    std::unordered_map<std::string, std::vector<int>>& rank_id_to_dim_jumps,
+    std::unordered_map<problem::Shape::FlattenedDimensionID, int>& dim_id_to_number_of_tiles,
+    std::unordered_map<problem::Shape::FlattenedDimensionID, unsigned>& dim_it_idx,
+    std::vector<unsigned>& dims_it)
+  {
+    //std::cout << "NEW_TILE" << std::endl;
+    //unsigned authblock_idx = 0;
+    auto interline_nest = layout.interline[dataspace_id];
+    std::vector<std::pair<unsigned, unsigned>> rank_idx_to_authblock_range;
+    rank_idx_to_authblock_range.reserve(interline_nest.ranks.size());
+    // Iterate interline nest outer-inner
+    for (auto r_it = interline_nest.ranks.rbegin(); r_it != interline_nest.ranks.rend(); r_it++) 
+    {
+      const auto &r = *r_it;
+      int mapping_parallelism = std::max(rank_id_to_mapping_parallelism[r], 1);
+      int binding_parallelism = std::max(rank_id_to_binding_parallelism[r], 1);
+
+      // zp check
+      int zero_padding = 0;
+      if (layout.assume_zero_padding && 
+          layout.rankToZeroPadding.find(r) != layout.rankToZeroPadding.end())
+      { // rank has zero padding
+        zero_padding = layout.rankToZeroPadding.at(r);
+      }
+
+      auto& dimsID = layout.rankToFactorizedDimensionID.at(r);
+      int rank_pos = 0;
+      int total_size = mapping_parallelism;
+      for (unsigned d = 0; d < dimsID.size(); d++)
+      {
+        rank_pos += rank_id_to_dim_jumps[r][d] * dims_it[dim_it_idx[dimsID[d]]];
+        total_size += rank_id_to_dim_jumps[r][d] * (std::max(dim_id_to_number_of_tiles[dimsID[d]], 1) - 1);
+        //std::cout << "D" << dimsID[d] << " it=" << dims_it[dim_it_idx[dimsID[d]]] << " jmp=" << rank_id_to_dim_jumps[r][d] << std::endl;
+      }
+      
+      unsigned authblock_rank_begin = (rank_pos - zero_padding) / binding_parallelism;
+      unsigned rank_pos_end = std::min(rank_pos + mapping_parallelism, total_size - zero_padding);
+      unsigned authblock_rank_end = (rank_pos_end - zero_padding + binding_parallelism - 1) / binding_parallelism;
+      rank_idx_to_authblock_range.emplace_back(authblock_rank_begin, authblock_rank_end);
+      //unsigned interline_size = (interline_nest.factors.find(r) != interline_nest.factors.end() ? interline_nest.factors.at(r) : 1);
+      //authblock_idx = authblock_idx * interline_size + authblock_rank_pos;
+      //std::cout << "rank " << r << " rank_pos=" << rank_pos << " inter=" << interline_size << std::endl;
+      //std::cout << "rank " << r << " beg=(" << rank_pos << ", " << authblock_rank_begin << ") end=(" << rank_pos_end << ", " << authblock_rank_end << ")" 
+      //          << " total_size=" << total_size << std::endl;
+    }
+    //std::cout << problem::GetShape()->DataSpaceIDToName.at(dataspace_id)[0] << "_" << authblock_idx+dataspace_layout_offset << std::endl;
+    std::vector<unsigned> ranks_it(interline_nest.ranks.size(), 0);
+    PrintAccessSequenceBlocksRecursive(dataspace_id,
+                                     dataspace_layout_offset,
+                                     //layout,
+                                     //rank_id_to_mapping_parallelism,
+                                     //rank_id_to_binding_parallelism,
+                                     interline_nest,
+                                     rank_idx_to_authblock_range,
+                                     ranks_it,
+                                     0, 0);
+  }
+
+  void BufferLevel::PrintAccessSequenceBlocksRecursive(
+    const unsigned dataspace_id,
+    const unsigned dataspace_layout_offset,
+    //const layout::Layout& layout,
+    //std::unordered_map<std::string, int>& rank_id_to_mapping_parallelism,
+    //std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
+    const layout::LayoutNest& interline_nest,
+    std::vector<std::pair<unsigned, unsigned>>& rank_idx_to_authblock_range,
+    std::vector<unsigned>& ranks_it,
+    unsigned rank_idx,
+    unsigned authblock_idx)
+  {
+    if (rank_idx >= interline_nest.ranks.size()) 
+    {
+      std::cout << problem::GetShape()->DataSpaceIDToName.at(dataspace_id)[0] << "_" << authblock_idx+dataspace_layout_offset << std::endl;
+      return;
+    }
+    // interline_nest is ordered inner-outer
+    auto current_rank = interline_nest.ranks[interline_nest.ranks.size()-rank_idx-1];
+    //unsigned binding_parallelism = std::max(rank_id_to_binding_parallelism[current_rank], 1);
+    //unsigned mapping_parallelism = std::max(rank_id_to_mapping_parallelism[current_rank], 1);
+    //unsigned zero_padding = 0;
+    //if (layout.assume_zero_padding && 
+    //    layout.rankToZeroPadding.find(current_rank) != layout.rankToZeroPadding.end())
+    //{ // rank has zero padding
+    //  zero_padding = layout.rankToZeroPadding.at(current_rank);
+    //}
+    unsigned interline_size = (interline_nest.factors.find(current_rank) != interline_nest.factors.end() ? interline_nest.factors.at(current_rank) : 1);
+    //std::cout << "rank_idx=" << rank_idx << " binding=" << binding_parallelism << " mapping=" << mapping_parallelism << " zp=" << zero_padding << std::endl;
+    //for (ranks_it[rank_idx] = rank_idx_to_first_authblock_idx[rank_idx]; ranks_it[rank_idx] * binding_parallelism + 2*zero_padding < mapping_parallelism; ranks_it[rank_idx]++)
+    for (ranks_it[rank_idx] = rank_idx_to_authblock_range[rank_idx].first; ranks_it[rank_idx] < rank_idx_to_authblock_range[rank_idx].second; ranks_it[rank_idx]++)
+    {
+      PrintAccessSequenceBlocksRecursive(dataspace_id,
+                                       dataspace_layout_offset,
+                                       //layout,
+                                       //rank_id_to_mapping_parallelism,
+                                       //rank_id_to_binding_parallelism,
+                                       interline_nest,
+                                       rank_idx_to_authblock_range,
+                                       ranks_it,
+                                       rank_idx+1,
+                                       authblock_idx*interline_size + ranks_it[rank_idx]);
+    }
+  }
+
+
+
+
+
+
   // Print memory access sequence for tile = tensor
   void BufferLevel::PrintTileAccessSequence(
     const unsigned dataspace_id,
+    const unsigned dataspace_layout_offset,
     const layout::Layout& layout,
     std::unordered_map<std::string, int>& rank_id_to_mapping_parallelism,
     std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
@@ -1779,6 +2073,7 @@ namespace model
   {
     std::vector<unsigned> ranks_it(interline_nest.ranks.size(), 0);
     PrintTileAccessSequenceRecursive(dataspace_id,
+                                     dataspace_layout_offset,
                                      layout,
                                      rank_id_to_mapping_parallelism,
                                      rank_id_to_binding_parallelism,
@@ -1789,6 +2084,7 @@ namespace model
 
   void BufferLevel::PrintTileAccessSequenceRecursive(
     const unsigned dataspace_id,
+    const unsigned dataspace_layout_offset,
     const layout::Layout& layout,
     std::unordered_map<std::string, int>& rank_id_to_mapping_parallelism,
     std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
@@ -1799,7 +2095,7 @@ namespace model
   {
     if (rank_idx >= interline_nest.ranks.size()) 
     {
-      std::cout << problem::GetShape()->DataSpaceIDToName.at(dataspace_id)[0] << "_" << authblock_idx << std::endl;
+      std::cout << problem::GetShape()->DataSpaceIDToName.at(dataspace_id)[0] << "_" << authblock_idx+dataspace_layout_offset << std::endl;
       return;
     }
     // interline_nest is ordered inner-outer
@@ -1817,6 +2113,7 @@ namespace model
     for (ranks_it[rank_idx] = 0; ranks_it[rank_idx] * binding_parallelism + 2*zero_padding < mapping_parallelism; ranks_it[rank_idx]++)
     {
       PrintTileAccessSequenceRecursive(dataspace_id,
+                                       dataspace_layout_offset,
                                        layout,
                                        rank_id_to_mapping_parallelism,
                                        rank_id_to_binding_parallelism,
@@ -1827,10 +2124,16 @@ namespace model
     }
   }
 
+
+
+
+
+
   // Print memory access sequence for tile = single element
   void BufferLevel::PrintElementAccessSequence(
     std::vector<loop::Descriptor> current_level_loopnest,
     std::unordered_map<unsigned, SlowdownIntermediateData>& per_dataspace,
+    std::unordered_map<unsigned, unsigned>& ds_layout_offset,
     const layout::Layout& layout,
     std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
     std::unordered_map<std::string, std::vector<int>>& rank_id_to_dim_jumps,
@@ -1856,6 +2159,7 @@ namespace model
     }
     PrintElementAccessSequenceRecursive(current_level_loopnest,
                                         per_dataspace,
+                                        ds_layout_offset,
                                         layout,
                                         rank_id_to_binding_parallelism,
                                         rank_id_to_dim_jumps,
@@ -1869,6 +2173,7 @@ namespace model
   void BufferLevel::PrintElementAccessSequenceRecursive(
     std::vector<loop::Descriptor> &current_level_loopnest,
     std::unordered_map<unsigned, SlowdownIntermediateData>& per_dataspace,
+    std::unordered_map<unsigned, unsigned>& ds_layout_offset,
     const layout::Layout& layout,
     std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
     std::unordered_map<std::string, std::vector<int>>& rank_id_to_dim_jumps,
@@ -1891,6 +2196,7 @@ namespace model
         if (data_space_id != 2)
         {
           PrintElementAccessSequenceBase(data_space_id,
+                                         ds_layout_offset[data_space_id],
                                          layout,
                                          rank_id_to_binding_parallelism,
                                          rank_id_to_dim_jumps,
@@ -1906,6 +2212,7 @@ namespace model
       {
         PrintElementAccessSequenceRecursive(current_level_loopnest,
                                             per_dataspace,
+                                            ds_layout_offset,
                                             layout,
                                             rank_id_to_binding_parallelism,
                                             rank_id_to_dim_jumps,
@@ -1920,6 +2227,7 @@ namespace model
         (dim_idx >= current_level_loopnest.size() || per_dataspace[2].ineffective_dims.count(current_level_loopnest[dim_idx].dimension)))
     {
       PrintElementAccessSequenceBase(2,
+                                     ds_layout_offset[2],
                                      layout,
                                      rank_id_to_binding_parallelism,
                                      rank_id_to_dim_jumps,
@@ -1931,6 +2239,7 @@ namespace model
 
   void BufferLevel::PrintElementAccessSequenceBase(
     const unsigned dataspace_id,
+    const unsigned dataspace_layout_offset,
     const layout::Layout& layout,
     std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
     std::unordered_map<std::string, std::vector<int>>& rank_id_to_dim_jumps,
@@ -1966,7 +2275,8 @@ namespace model
       authblock_idx = authblock_idx * interline_size + authblock_rank_pos;
       //std::cout << "rank " << r << " rank_pos=" << rank_pos << " inter=" << interline_size << std::endl;
     }
-    std::cout << problem::GetShape()->DataSpaceIDToName.at(dataspace_id)[0] << "_" << authblock_idx << std::endl;
+    (void)dataspace_layout_offset;
+    //std::cout << problem::GetShape()->DataSpaceIDToName.at(dataspace_id)[0] << "_" << authblock_idx+dataspace_layout_offset << std::endl;
   }
 
 

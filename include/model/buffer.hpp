@@ -570,12 +570,55 @@ class BufferLevel : public Level
   double AddrGenEnergy(problem::Shape::DataSpaceID pv = problem::GetShape()->NumDataSpaces) const;
   double LeakageEnergy(problem::Shape::DataSpaceID pv = problem::GetShape()->NumDataSpaces) const;
 
+  void PrintAccessSequenceTiles(std::vector<loop::Descriptor> current_level_loopnest,
+                                  std::unordered_map<unsigned, SlowdownIntermediateData>& per_dataspace,
+                                  std::unordered_map<unsigned, unsigned>& ds_layout_offset,
+                                  const layout::Layout& layout,
+                                  std::unordered_map<std::string, int>& rank_id_to_mapping_parallelism,
+                                  std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
+                                  std::unordered_map<std::string, std::vector<int>>& rank_id_to_dim_jumps,
+                                  std::unordered_map<problem::Shape::FlattenedDimensionID, int>& dim_id_to_number_of_tiles);
+  void PrintAccessSequenceTilesRecursive(std::vector<loop::Descriptor> &current_level_loopnest,
+                                           std::unordered_map<unsigned, SlowdownIntermediateData>& per_dataspace,
+                                           std::unordered_map<unsigned, unsigned>& ds_layout_offset,
+                                           const layout::Layout& layout,
+                                           std::unordered_map<std::string, int>& rank_id_to_mapping_parallelism,
+                                           std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
+                                           std::unordered_map<std::string, std::vector<int>>& rank_id_to_dim_jumps,
+                                           std::unordered_map<problem::Shape::FlattenedDimensionID, int>& dim_id_to_number_of_tiles,
+                                           std::unordered_map<problem::Shape::FlattenedDimensionID, unsigned>& dim_it_idx,
+                                           std::vector<unsigned>& dims_it,
+                                           unsigned dim_idx,
+                                           std::unordered_map<unsigned, bool> dataspace_done);
+  void PrintAccessSequenceBlocks(//std::vector<loop::Descriptor> &current_level_loopnest,
+                                 const unsigned dataspace_id,
+                                 const unsigned dataspace_layout_offset,
+                                 const layout::Layout& layout,
+                                 std::unordered_map<std::string, int>& rank_id_to_mapping_parallelism,
+                                 std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
+                                 std::unordered_map<std::string, std::vector<int>>& rank_id_to_dim_jumps,
+                                 std::unordered_map<problem::Shape::FlattenedDimensionID, int>& dim_id_to_number_of_tiles,
+                                 std::unordered_map<problem::Shape::FlattenedDimensionID, unsigned>& dim_it_idx,
+                                 std::vector<unsigned>& dims_it);
+  void PrintAccessSequenceBlocksRecursive(const unsigned dataspace_id,
+                                        const unsigned dataspace_layout_offset,
+                                        //const layout::Layout& layout,
+                                        //std::unordered_map<std::string, int>& rank_id_to_mapping_parallelism,
+                                        //std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
+                                        const layout::LayoutNest& interline_nest,
+                                        std::vector<std::pair<unsigned, unsigned>>& rank_idx_to_authblock_range,
+                                        std::vector<unsigned>& ranks_it,
+                                        unsigned rank_idx,
+                                        unsigned authblock_idx);
+
   void PrintTileAccessSequence(const unsigned dataspace_id,
+                               const unsigned dataspace_layout_offset,
                                const layout::Layout& layout,
                                std::unordered_map<std::string, int>& rank_id_to_mapping_parallelism,
                                std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
                                const layout::LayoutNest& interline_nest);
   void PrintTileAccessSequenceRecursive(const unsigned dataspace_id,
+                                        const unsigned dataspace_layout_offset,
                                         const layout::Layout& layout,
                                         std::unordered_map<std::string, int>& rank_id_to_mapping_parallelism,
                                         std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
@@ -586,12 +629,14 @@ class BufferLevel : public Level
 
   void PrintElementAccessSequence(std::vector<loop::Descriptor> current_level_loopnest,
                                   std::unordered_map<unsigned, SlowdownIntermediateData>& per_dataspace,
+                                  std::unordered_map<unsigned, unsigned>& ds_layout_offset,
                                   const layout::Layout& layout,
                                   std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
                                   std::unordered_map<std::string, std::vector<int>>& rank_id_to_dim_jumps,
                                   std::unordered_map<problem::Shape::FlattenedDimensionID, int>& dim_id_to_number_of_tiles);
   void PrintElementAccessSequenceRecursive(std::vector<loop::Descriptor> &current_level_loopnest,
                                            std::unordered_map<unsigned, SlowdownIntermediateData>& per_dataspace,
+                                           std::unordered_map<unsigned, unsigned>& ds_layout_offset,
                                            const layout::Layout& layout,
                                            std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
                                            std::unordered_map<std::string, std::vector<int>>& rank_id_to_dim_jumps,
@@ -601,6 +646,7 @@ class BufferLevel : public Level
                                            unsigned dim_idx,
                                            std::unordered_map<unsigned, bool> dataspace_done);
   void PrintElementAccessSequenceBase(const unsigned dataspace_id,
+                                      const unsigned dataspace_layout_offset,
                                       const layout::Layout& layout,
                                       std::unordered_map<std::string, int>& rank_id_to_binding_parallelism,
                                       std::unordered_map<std::string, std::vector<int>>& rank_id_to_dim_jumps,
