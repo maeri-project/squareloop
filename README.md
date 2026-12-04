@@ -20,7 +20,7 @@ The key contributions of SquareLoop over previous tools are:
 It is recommended to clone this repository inside the docker available [here](https://github.com/Accelergy-Project/accelergy-timeloop-infrastructure/tree/master), which has all required packages for building squareloop.
 Running the experiments will require installing the following python packages in a virtual environment:
 
-`pip install torch torchlens pyyaml torchvision pandas`
+`pip install torch "torchlens==0.1.36" pyyaml torchvision pandas`
 
 To build SquareLoop use the `scons` command in the root directory of the repository.
 
